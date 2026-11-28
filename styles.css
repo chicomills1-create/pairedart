@@ -1200,6 +1200,7 @@ body.light .role-strip{box-shadow:0 0 0 1px rgba(124,60,255,.4)}
 .buy-policy{margin-top:10px}
 .policy-doc h3{font-family:'Syne',serif;font-size:24px;letter-spacing:.5px;margin:28px 0 10px}
 .policy-doc h3:first-child{margin-top:0}
+.policy-doc h4{font-family:'Syne',serif;font-size:19px;letter-spacing:.5px;margin:22px 0 8px}
 .policy-doc p{line-height:1.75;color:var(--muted);max-width:780px}
 .policy-doc .fee-list{max-width:780px}
 .policy-doc .fee-list li{margin-bottom:10px;line-height:1.7}
