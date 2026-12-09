@@ -17,7 +17,7 @@ const money=n=>'$'+Number(n).toLocaleString('en-US',{maximumFractionDigits:2});
 const plural=(n,w)=>n+' '+w+(Number(n)===1?'':'s');
 function stockedCats(){return CATEGORIES.filter(function(c){return all().some(function(a){return a.category===c})})}
 function isMinorArtist(n){let a=AGES[n];return a!==undefined&&a!==null&&!isNaN(a)&&Number(a)<18}
-const state={query:'',category:'All art',sort:'Featured',chatTo:'Nova Reyes',requestCat:'',guardFor:null,artistQuery:'',boardCategory:'All categories',menuOpen:false,propBriefId:'',propDraft:null,spotIx:0,soundLic:'PERSONAL',soundGenre:'All worlds',soundBriefKind:'PAIR',studioSavedSort:'Recent',authStep:'',authEmail:''};
+const state={query:'',category:'All art',sort:'Featured',chatTo:'Nova Reyes',requestCat:'',guardFor:null,artistQuery:'',boardCategory:'All categories',menuOpen:false,propBriefId:'',propDraft:null,spotIx:0,soundLic:'PERSONAL',soundGenre:'All worlds',soundBriefKind:'PAIR',studioSavedSort:'Recent',authStep:'',authEmail:'',ageGateBlocked:false,ageBlockFresh:false};
 const go=path=>{state.menuOpen=false;location.hash=path;window.scrollTo({top:0,behavior:'instant'});render()};
 const likes=()=>get(STORE.likes,[]);const cart=()=>get(STORE.cart,[]);
 function toggleMenu(){state.menuOpen=!state.menuOpen;render()}
@@ -919,6 +919,7 @@ const PairedAuth={
      is deleted. v87 never writes that key again. */
   try{let legacy=localStorage.getItem(PENDING_PROFILE_KEY);if(legacy){try{if(!sessionStorage.getItem(PENDING_PROFILE_SS_KEY))sessionStorage.setItem(PENDING_PROFILE_SS_KEY,legacy)}catch(e){}localStorage.removeItem(PENDING_PROFILE_KEY)}}catch(e){}
   try{scrubDobStores()}catch(e){} /* v96 (D-46): boot migration — legacy raw dates in the four local stores become bands and are deleted */
+  try{ageBlockRestore()}catch(e){} /* v97 (D46-3b): boot initialization of the under-13 block from its persisted content-free marker */
   if(!CLERK_PK){this._mode='down';this._onDown();return Promise.resolve('down')} /* missing config fails CLOSED — no local substitute exists (Edit 1) */
   if(this._bootPromise)return this._bootPromise;
   this._mode='loading';
@@ -1090,13 +1091,78 @@ function pairedRefreshFounding(){
     if(changed){try{if((location.hash||'').indexOf('#/founding100')===0)render()}catch(e){}}}}
  });
 }
+/* ═══ v97 (C-26, verdict REVIEW-VERDICT-V97-2026-12-09): retire the local
+   founding draft once the ENGINE holds the application. The v96 defect:
+   submitFoundingApplication always writes a local draft + a persistent
+   "PAIRED has not received it" alert, and no success path ever retired
+   either — so the stale note outlived the engine record on
+   #/founding100 and #/account. Retirement is engine-confirmed only,
+   idempotent, and scoped to the matching draft: unrelated drafts and
+   their alerts are never touched, and a draft with NO engine record
+   keeps its honest private-draft wording verbatim. */
+function pairedVerifiedEmail(){
+ /* The account's verified email from the authoritative identity source:
+    the live Clerk user's primary email — the same extraction
+    _syncSession performs. currentUser() has already bound that Clerk
+    user to the device mirror by id, so this is a verified identity
+    relationship, never a typed string that happens to match. */
+ try{
+  if(!PairedAuth.currentUser())return '';
+  let u=PairedAuth._clerkUser||null;if(!u)return '';
+  let email=(u.primaryEmailAddress&&u.primaryEmailAddress.emailAddress)||(u.emailAddresses&&u.emailAddresses[0]&&u.emailAddresses[0].emailAddress)||'';
+  return low(String(email||'').trim());
+ }catch(e){return ''}
+}
+function retireFoundingDraft(matchEmail,matchName){
+ let em=low(String(matchEmail||'').trim()),nm=matchName?foundingNorm(matchName):'';
+ if(!em&&!nm)return false;
+ let apps=foundingApps(),retired=[];
+ let kept=apps.filter(function(a){let hit=(em&&low(a.email)===em)||(nm&&foundingNorm(a.name)===nm);if(hit)retired.push(a);return !hit});
+ if(!retired.length)return false;
+ set(STORE.founding,kept);
+ let alerts=getAlerts();
+ let keptAlerts=alerts.filter(function(al){
+  if(!al||al.type!=='founding')return true;
+  let t=String(al.text||'');
+  if(t.indexOf('private draft saved')<0)return true;
+  return !retired.some(function(a){return t.indexOf('private draft saved — '+a.name+' · ')>=0});
+ });
+ if(keptAlerts.length!==alerts.length)set(STORE.alerts,keptAlerts);
+ return true;
+}
+function reconcileFoundingDrafts(applications){
+ /* K2: ALL five verdict conditions — (1) an authenticated account;
+    (2) its verified email from the authoritative identity source;
+    (3) a founding application returned by the engine for that account;
+    (4) a local draft whose normalized email matches that verified
+    email; (5) a successful engine response (this runs only inside
+    pairedRefreshIntake's ok branch). No dependence on the in-memory
+    __pairedFoundingSubmitted signal: the engine record is the source
+    of truth across sessions and devices. */
+ if(!Array.isArray(applications))return false;
+ let has=false;for(let i=0;i<applications.length;i++){if(applications[i]&&applications[i].type==='founding'){has=true;break}}
+ if(!has)return false;
+ let ve=pairedVerifiedEmail();
+ if(!ve)return false;
+ let mine=foundingApps().find(function(a){return low(a.email)===ve});
+ if(!mine)return false;
+ return retireFoundingDraft(ve,mine.name);
+}
 function pairedFoundingApply(app){
  if(!pairedSignedIn())return;
  pairedApi('/v1/founding/apply',{method:'POST',body:{note:(app&&app.why)||''}}).then(function(r){
   /* A created application and a 409 (already applied) are both success:
      the engine holds the application either way. Refresh the founding
      status so the counter and the application state correct themselves. */
-  if(r&&(r.ok||r.status===409)){try{window.__pairedFoundingSubmitted=true}catch(e){}pairedRefreshFounding()}
+  if(r&&(r.ok||r.status===409)){try{window.__pairedFoundingSubmitted=true}catch(e){}
+   /* v97 (C-26, K1): engine confirmation retires the matching local
+      draft and its draft-saved alert. A 409 is a confirmation that an
+      application already exists, not a failed application outcome.
+      Retirement fires ONLY on this confirmation (or the K2 intake
+      reconcile) — never on a click, a pending request, a network
+      timeout, a failed submission, or a local validation result. */
+   try{retireFoundingDraft(app&&app.email,app&&app.name)}catch(e){}
+   pairedRefreshFounding();try{pairedRefreshIntake(true)}catch(e){}}
  });
 }
 
@@ -1132,7 +1198,14 @@ function pairedRefreshIntake(force){
   let a=rs[0],b=rs[1];
   if(a&&a.ok&&b&&b.ok){let next={applications:(a.data&&a.data.applications)||[],briefs:(b.data&&b.data.briefs)||[]};
    let changed=JSON.stringify(window.__pairedIntake||null)!==JSON.stringify(next);window.__pairedIntake=next;
-   if(changed){try{let _h=location.hash||'';if(_h.indexOf('#/account')===0||_h.indexOf('#/founding100')===0)render()}catch(e){}}}
+   /* v97 (C-26, K2): with the engine's answer in hand, reconcile local
+      founding drafts against it — a draft the engine record disproves
+      is retired here. This covers the paths K1 cannot: drafts saved
+      while SIGNED OUT (pairedFoundingApply early-returns signed-out)
+      that reach the engine later via the door flow, and any apply-call
+      failure the intake record later disproves. */
+   let retired=false;try{retired=reconcileFoundingDrafts(next.applications)}catch(e){}
+   if(changed||retired){try{let _h=location.hash||'';if(_h.indexOf('#/account')===0||_h.indexOf('#/founding100')===0)render()}catch(e){}}}
  });
 }
 function intakeLookupPanel(){
@@ -3257,21 +3330,102 @@ function srvBind(){
    and the block page renders for the rest of the page session. */
 function pairedOwnRecord(){try{let cu=PairedAuth.currentUser();if(!cu)return null;let rec=getAccounts().find(function(x){return x.clerkId===cu.id});if(rec)return rec;let su=get(STORE.signup,null);if(su&&su.clerkId===cu.id)return su;return null}catch(e){return null}}
 function pairedAgeBand(){let rec=pairedOwnRecord();if(rec&&(rec.ageBand==='minor'||rec.ageBand==='adult'))return rec.ageBand;try{let su=get(STORE.signup,null);if(su&&(su.ageBand==='minor'||su.ageBand==='adult'))return su.ageBand;let k=get(STORE.known,null);if(k&&(k.ageBand==='minor'||k.ageBand==='adult'))return k.ageBand}catch(e){}return null}
+/* ═══ v97 (D46-3b, verdict REVIEW-VERDICT-V97-2026-12-09): the under-13
+   block, persisted. The block marker is a device-local access
+   restriction, NOT an age record: it stores ONLY {blocked:true, at} —
+   no name, no email, no account identifier, no date of birth, no age
+   band — so it does not breach the D-46 band-only rule. It exists
+   because the v96 block lived in an in-memory flag behind a
+   members-only route substitution, and the under-13 sign-out raced it
+   off the screen (closure walk D46-3b, run twice, 2026-12-08): the
+   consequence was right, the verdict's block copy was never shown. */
+const AGE_BLOCK_KEY='slither-age-blocked-v1';
+function ageBlockPresent(){try{return localStorage.getItem(AGE_BLOCK_KEY)!=null}catch(e){return false}}
+function ageBlockSet(){try{set(AGE_BLOCK_KEY,{blocked:true,at:Date.now()})}catch(e){}}
+function ageBlockClear(){try{localStorage.removeItem(AGE_BLOCK_KEY)}catch(e){}}
+function ageBlockRestore(){/* C1 boot initialization: the in-memory flag is
+   re-derived from the persisted marker alongside the boot sequence, so
+   neither Clerk's sign-out navigation nor a reload can erase the block.
+   render() also consults the marker directly (ageBlockActive), so a
+   marker written after boot is honored too. */
+ if(ageBlockPresent())state.ageGateBlocked=true}
+function ageBlockActive(){
+ if(!state.ageGateBlocked&&!ageBlockPresent())return false;
+ /* Fail-closed reconciliation (verdict Q1 safeguard): a standing block
+    is reconciled ONLY by a verified 13+ band already persisted for the
+    signed-in account — the record of a successful confirmation — in
+    which case the marker is stale and clears. A present-but-unreadable
+    marker, or one no valid band reconciles, keeps the block: the
+    renderer fails closed, and the existing authenticated account
+    restrictions remain in force. The marker is device-local; it is
+    not a substitute for server-side age enforcement. */
+ try{if(PairedAuth.currentUser()&&pairedAgeBand()){ageBlockClear();state.ageGateBlocked=false;state.ageBlockFresh=false;return false}}catch(e){}
+ return true;
+}
 function ageGateNeeded(){try{if(state.ageGateBlocked)return true;if(!PairedAuth.currentUser())return false;return !pairedAgeBand()}catch(e){return false}}
-function ageGatePage(){
- if(state.ageGateBlocked)return '<section class="section fill"><div class="shell" style="max-width:640px"><div class="panel"><div class="eyebrow">REQUIRED SIGNUP STEP</div><h1 class="page-title" style="font-size:32px">YOU CANNOT CREATE A PAIRED ACCOUNT</h1><p class="sub" style="margin-top:10px;line-height:1.7">PAIRED accounts are available to people aged 13 and older. You cannot continue with account creation.</p></div></div></section>';
+function ageBlockPage(){
+ /* v97 (D46-3b): the verdict's block copy verbatim — eyebrow ACCESS
+    BLOCKED, the heading, the body. No marketing CTAs, no
+    account-creation links, no form: this screen is a stop, not a door. */
+ return '<section class="section fill"><div class="shell" style="max-width:640px"><div class="panel"><div class="eyebrow">ACCESS BLOCKED</div><h1 class="page-title" style="font-size:32px">YOU CANNOT CREATE A PAIRED ACCOUNT</h1><p class="sub" style="margin-top:10px;line-height:1.7">PAIRED accounts are available to people aged 13 and older. You cannot continue with account creation.</p></div></div></section>';
+}
+function ageGateFormPage(){
  return '<section class="section fill"><div class="shell" style="max-width:640px"><div class="panel"><div class="eyebrow">REQUIRED SIGNUP STEP</div><h1 class="page-title" style="font-size:32px">ONE LAST STEP — CONFIRM YOUR AGE</h1><p class="sub" style="margin-top:10px;line-height:1.7">PAIRED accounts are available to people aged 13 and older.<br>Please select your age range to complete your account setup.</p><form id="ageConfirmForm" class="form-grid" style="margin-top:16px"><div class="form-group full"><label>Which age range describes you?</label><div class="brief-types role-pick"><label class="type-card"><input type="radio" name="ageband" value="under13"> <b>Under 13</b></label><label class="type-card"><input type="radio" name="ageband" value="minor"> <b>13–17</b></label><label class="type-card"><input type="radio" name="ageband" value="adult"> <b>18 or older</b></label></div><p class="form-note">Your exact date of birth is not required for this step.</p></div><div class="form-group full"><label style="display:flex;gap:8px;align-items:flex-start"><input type="checkbox" name="attest" value="yes"> <span>I confirm that the age range I selected is accurate.</span></label></div><div class="full"><button class="primary" type="submit">CONFIRM AND CONTINUE</button><p id="ageGateMsg" style="margin-top:10px;line-height:1.6" role="alert"></p></div></form></div></div></section>';
+}
+function ageGatePage(){
+ if(state.ageGateBlocked)return ageBlockPage();
+ return ageGateFormPage();
 }
 function pairedAgeConfirm(band,attested){
  if(band!=='under13'&&band!=='minor'&&band!=='adult')return{ok:false,why:'selection',msg:'Please select your age range to continue.'};
  if(!attested)return{ok:false,why:'attest',msg:'Please confirm that the age range you selected is accurate.'};
- if(band==='under13'){state.ageGateBlocked=true;try{PairedAuth.signOut()}catch(e){}return{ok:false,blocked:true,msg:'PAIRED accounts are available to people aged 13 and older. You cannot continue with account creation.'}}
+ if(band==='under13'){
+  /* v97 (D46-3b, C1+C3): the v96 order — sign out first, present later —
+     made the block unreachable: sign-out's completion path leaves the
+     gated routes (and may reload), stranding the in-memory flag with
+     no copy shown. The verdict's sequence instead: persist the
+     content-free marker FIRST, set the in-memory block, render the
+     block screen, and only then initiate sign-out. The session still
+     ends (the consequence is unchanged), but the block is the visible
+     end state — and because the marker persists and render() gives it
+     precedence over every route, it is STILL the visible state after
+     sign-out lands, after navigation, and after a reload. */
+  ageBlockSet();
+  state.ageGateBlocked=true;state.ageBlockFresh=true;
+  try{render()}catch(e){}
+  try{PairedAuth.signOut()}catch(e){}
+  return{ok:false,blocked:true,msg:'PAIRED accounts are available to people aged 13 and older. You cannot continue with account creation.'}}
  let rec=pairedOwnRecord();
  if(rec&&rec.username){let nr=Object.assign({},rec,{ageBand:band});upsertAccount(nr);activateAccount(nr)}
  else{try{let su=get(STORE.signup,null);if(su){su.ageBand=band;set(STORE.signup,su)}let k=get(STORE.known,null);if(k){k.ageBand=band;set(STORE.known,k)}}catch(e){}}
+ /* v97 clearing rule (verdict Q1, option (a)): the block marker clears
+    ONLY here — after a successful 13+ confirmation whose derived band
+    has PERSISTED, proven by reading the band back. If the band cannot
+    be read back, the confirmation is not claimed and the block is
+    retained: fail closed. The marker never clears on sign-in,
+    sign-out, navigation, reload, a timer, or an incomplete
+    confirmation. */
+ let persisted=false;try{persisted=pairedAgeBand()===band}catch(e){}
+ if(!persisted)return{ok:false,why:'persist',msg:'We could not save your age confirmation on this device, so nothing has changed — please try again.'};
+ ageBlockClear();state.ageGateBlocked=false;state.ageBlockFresh=false;
  return{ok:true,band:band};
 }
-function render(){let rawHash=location.hash||'#/',qPos=rawHash.indexOf('?'),path=(qPos>=0?rawHash.slice(0,qPos):rawHash).slice(1),parts=path.split('/');let page=parts[1]||'';try{if(pwaLastPath!==null&&pwaLastPath!==path)pwaNoteEngagement();pwaLastPath=path}catch(e){}if(qPos>=0&&page==='explore'){try{let qp=new URLSearchParams(rawHash.slice(qPos+1));if(qp.has('q')){state.query=qp.get('q')||'';state.category='All art'}}catch(e){}}let content=page==='explore'?explore():page==='saved'?savedPage():page==='art'?detail(parts[2]):page==='buyers'?buyersPage():page==='sellers'?sellersPage():page==='policy'?policyPage():page==='packaging'?packagingPage():page==='verify'?verifyPage():page==='sell'?sell():page==='studio'?(parts[2]==='buy'?studioBuy():parts[2]==='post'?studioPost():parts[2]==='soundpost'?studioSoundPostPage():parts[2]==='redit'?studioServerEditPage(parts[3]):parts[2]==='edit'?studioEditPage(parts[3]):(parts[2]===undefined&&PairedAuth.role()==='collector'?studioBuy():studio())):page==='dashboard'?(PairedAuth.role()==='collector'?studioBuy():studio()):page==='artists'?artists():page==='spotlight'?spotlight():page==='top'?foundingArtists():page==='login'?login():page==='account'?account():page==='alerts'?alertsPage():page==='membership'?membership():page==='founding100'?founding100():page==='artist'?artistProfile(parts[2]):page==='piece'?piecePage(parts[2]):page==='wall'?wallPage(parts[2]):page==='admin'?adminPage():page==='founders'?founders():page==='request'?requestArt():page==='board'?board():page==='brief'?briefPage(parts[2]):page==='messages'?messages():page==='cart'?basket():page==='sell-art-online'?sellArtOnline():page==='etsy-alternative'?etsyAlternative():page==='commissions'?commissionsGuide():page==='drops'?dropsPage():page==='sound'?(parts[2]==='release'?(parts[4]?notFound():soundReleasePage(parts[3])):parts[2]==='bundle'?(parts[4]?notFound():soundBundlePage(parts[3])):parts[2]==='track'?(parts[4]?notFound():soundTrack(parts[3])):parts[2]==='srvrelease'?(parts[4]?notFound():srvSoundReleasePage(parts[3])):parts[2]==='board'?(parts[3]?notFound():soundBoard()):parts[2]==='orders'?(parts[3]?notFound():(PairedAuth.currentUser()?soundOrders():signInGate('orders'))):(parts[2]===undefined||parts[2]==='')?soundHome():notFound()):page==='common'?(parts[2]==='thread'?roomThreadPage(parts[3]):(parts[2]===undefined||parts[2]===''?commonRoom():notFound())):page===''?home():notFound();if(page==='dashboard'){try{history.replaceState(null,'',PairedAuth.role()==='collector'?'#/studio/buy':'#/studio')}catch(e){}}if((page==='account'||page==='studio'||page==='dashboard')&&ageGateNeeded())content=ageGatePage();document.getElementById('app').innerHTML=header()+`<main id="main">${content}</main>`+footer()+(state.guardFor?guardModal():'');document.title=`${page==='founders'?'FOUNDER — ':page==='top'?'FOUNDING ARTISTS — ':page?page.toUpperCase()+' — ':''}PAIRED · The Artist Network`;bind();spotInit()}
+function render(){let rawHash=location.hash||'#/',qPos=rawHash.indexOf('?'),path=(qPos>=0?rawHash.slice(0,qPos):rawHash).slice(1),parts=path.split('/');let page=parts[1]||'';try{if(pwaLastPath!==null&&pwaLastPath!==path)pwaNoteEngagement();pwaLastPath=path}catch(e){}if(qPos>=0&&page==='explore'){try{let qp=new URLSearchParams(rawHash.slice(qPos+1));if(qp.has('q')){state.query=qp.get('q')||'';state.category='All art'}}catch(e){}}let content=page==='explore'?explore():page==='saved'?savedPage():page==='art'?detail(parts[2]):page==='buyers'?buyersPage():page==='sellers'?sellersPage():page==='policy'?policyPage():page==='packaging'?packagingPage():page==='verify'?verifyPage():page==='sell'?sell():page==='studio'?(parts[2]==='buy'?studioBuy():parts[2]==='post'?studioPost():parts[2]==='soundpost'?studioSoundPostPage():parts[2]==='redit'?studioServerEditPage(parts[3]):parts[2]==='edit'?studioEditPage(parts[3]):(parts[2]===undefined&&PairedAuth.role()==='collector'?studioBuy():studio())):page==='dashboard'?(PairedAuth.role()==='collector'?studioBuy():studio()):page==='artists'?artists():page==='spotlight'?spotlight():page==='top'?foundingArtists():page==='login'?login():page==='account'?account():page==='alerts'?alertsPage():page==='membership'?membership():page==='founding100'?founding100():page==='artist'?artistProfile(parts[2]):page==='piece'?piecePage(parts[2]):page==='wall'?wallPage(parts[2]):page==='admin'?adminPage():page==='founders'?founders():page==='request'?requestArt():page==='board'?board():page==='brief'?briefPage(parts[2]):page==='messages'?messages():page==='cart'?basket():page==='sell-art-online'?sellArtOnline():page==='etsy-alternative'?etsyAlternative():page==='commissions'?commissionsGuide():page==='drops'?dropsPage():page==='sound'?(parts[2]==='release'?(parts[4]?notFound():soundReleasePage(parts[3])):parts[2]==='bundle'?(parts[4]?notFound():soundBundlePage(parts[3])):parts[2]==='track'?(parts[4]?notFound():soundTrack(parts[3])):parts[2]==='srvrelease'?(parts[4]?notFound():srvSoundReleasePage(parts[3])):parts[2]==='board'?(parts[3]?notFound():soundBoard()):parts[2]==='orders'?(parts[3]?notFound():(PairedAuth.currentUser()?soundOrders():signInGate('orders'))):(parts[2]===undefined||parts[2]==='')?soundHome():notFound()):page==='common'?(parts[2]==='thread'?roomThreadPage(parts[3]):(parts[2]===undefined||parts[2]===''?commonRoom():notFound())):page===''?home():notFound();if(page==='dashboard'){try{history.replaceState(null,'',PairedAuth.role()==='collector'?'#/studio/buy':'#/studio')}catch(e){}}if(ageBlockActive()){
+ /* v97 (D46-3b, C2): the block takes precedence over EVERY route —
+    hoisted ahead of the members-only substitution below, which is
+    what stranded it in v96 (the block could only ever render on
+    account/studio/dashboard, and sign-out guaranteed the browser
+    left those routes). One exception, and it is the verdict's only
+    clearing path: a signed-in, still band-less account on a gated
+    route meets the confirmation form, so a successful 13+
+    confirmation can clear the marker. Sign-in alone clears nothing
+    and app content never renders while the block stands.
+    state.ageBlockFresh covers the confirm's own paints (block first,
+    sign-out second) until the next navigation. */
+ let bcu=null;try{bcu=PairedAuth.currentUser()}catch(e){}
+ if(bcu&&!state.ageBlockFresh&&!pairedAgeBand()&&(page==='account'||page==='studio'||page==='dashboard'))content=ageGateFormPage();
+ else content=ageBlockPage();
+}else if((page==='account'||page==='studio'||page==='dashboard')&&ageGateNeeded())content=ageGatePage();document.getElementById('app').innerHTML=header()+`<main id="main">${content}</main>`+footer()+(state.guardFor?guardModal():'');document.title=`${page==='founders'?'FOUNDER — ':page==='top'?'FOUNDING ARTISTS — ':page?page.toUpperCase()+' — ':''}PAIRED · The Artist Network`;bind();spotInit()}
 function bind(){try{srvBind()}catch(e){}
 document.querySelectorAll('[data-action]').forEach(button=>button.addEventListener('click',()=>{let action=button.dataset.action,id=Number(button.dataset.id),artist=button.dataset.artist;if(action==='menu')toggleMenu();if(action==='menu-close')closeMenu();if(action==='guard-close'){state.guardFor=null;render()}if(action==='search-toggle'){let hf2=document.getElementById('headerSearchForm');if(hf2){hf2.classList.toggle('open');let hi=document.getElementById('headerSearch');if(hi&&hf2.classList.contains('open'))hi.focus()}}if(state.menuOpen&&action!=='menu'&&action!=='menu-close'&&action!=='theme'&&action!=='search-toggle')state.menuOpen=false;if(action==='start-selling'){state.signupRole='artist';go('/sell')}if(action==='cart')go('/cart');if(action==='account')go('/account');if(action==='alerts')go('/alerts');if(action==='spot-prev')spotShow((state.spotIx||0)-1);if(action==='spot-next')spotShow((state.spotIx||0)+1);if(action==='spot-dot')spotShow(Number(button.dataset.ix)||0);if(action==='drop-remind')dropRemind();if(action==='login')go('/login');if(action==='theme'){let t=get(STORE.theme,'dark')==='light'?'dark':'light';set(STORE.theme,t);applyTheme();toast(t==='light'?'Light mode ✦':'Dark mode ✦')}if(action==='scrollto'){let t=document.getElementById(button.dataset.target);if(t)t.scrollIntoView({behavior:'smooth'})}if(action==='share-piece')openShareCard('piece',id);if(action==='share-artist')openShareCard('artist',artist);if(action==='copy-link'){let link=button.dataset.link||'';let copied=()=>toast('Artist link copied — share it anywhere ✦');try{if(navigator.clipboard&&navigator.clipboard.writeText)navigator.clipboard.writeText(link).then(copied,()=>toast(link));else toast(link)}catch(e){toast(link)}}if(action==='saved')go('/saved');if(action==='messages')go('/messages');if(action==='category'){state.category=button.dataset.cat;state.query='';go('/explore')}if(action==='request-art'){state.requestCat=state.category;go('/request')}if(action==='follow'){let on=toggleFollow(artist);StudioDB.syncFollowsFromMirror();render();toast(on?('Following '+artist+' — their pieces can appear first in your local Daily Edit on this device. ✦'):('Unfollowed '+artist))}if(action==='like'){let piece=all().find(function(x){return String(x.id)===String(id)});if(piece&&StudioDB.isOwn(piece)){toast('This one is yours — saves are how collectors raise a hand ♡');render()}else{let a=likes();set(STORE.likes,a.includes(id)?a.filter(x=>x!==id):[...a,id]);StudioDB.syncSavesFromMirror();render();toast('Saved artwork updated ♡')}}if(action==='buy'){let bl=FLIP_LINKS[String(id)]||FLIP_LINKS[id];if(bl){try{window.open(bl,'_blank')}catch(e){}}else{toast('Artwork buying is not yet open — no payment is taken. Add the piece to your cart to walk the simulated checkout ✦')}}if(action==='release-publish'){let g=publishRelease(button.dataset.rid);render();toast(g.ok?'Release published to the catalog — sales dormant until the Sound launch ✦':(g.state==='held-for-review'?'Recorded and HELD FOR RIGHTS REVIEW — originals only at launch':'Still a draft — '+(g.reasons[0]||'the publish gate said no')))}if(action==='bundle-confirm'){let bc2=confirmBundle(button.dataset.bid,StudioDB.myKey());render();toast(bc2?(bundleIsLive(bc2)?'Both sides confirmed — the bundle is LIVE in the catalog, sales dormant ✦':'Your confirmation is recorded — the bundle publishes when both artists confirm'):'That bundle is not yours to confirm')}if(action==='shelf-download'){let sr=soundReleaseById(button.dataset.rid);let ds=soundDownloadState(StudioDB.myKey(),sr,Number(button.dataset.ix)||0);toast(ds.note||'Download state recorded')}if(action==='sound-buy'){let sl=SOUND_SALES[button.dataset.rid]||'';if(sl){try{window.open(sl,'_blank')}catch(e){}}else{toast('Music sales are dormant — this release is prepared in full, and no payment is taken until the Sound rehearsal purchase passes ✦')}}
 if(action==='verify-retry'){let cur=StudioDB.proofFor(StudioDB.myKey()||'guest');if(cur&&cur.shopUrl){StudioDB.issueProof(cur.shopUrl);render();toast('A fresh code is issued — the old one is retired ✦')}else{go('/verify')}}
@@ -3349,7 +3503,7 @@ let ilf=document.getElementById('intakeLookupForm');if(ilf)ilf.addEventListener(
   if(s){if(msg){msg.style.color='';msg.innerHTML='<b>'+safe(s.reference)+'</b> · '+safe(s.type)+' · Status: '+safe(intakeLabel(s.type,s.status))+'<br>Received '+safe(intakeWhen(s.receivedAt))+(s.status==='ACTION_REQUIRED'&&s.actionNote?'<br><span class="gold">Action needed: '+safe(s.actionNote)+'</span>':'')}}
   else if(msg){msg.textContent='No submission matches that reference and email. Check both and try again.';msg.style.color='#FF8FA3'}})});
 let rmf=document.getElementById('roomForm');if(rmf)rmf.addEventListener('submit',e=>{e.preventDefault();let d=new FormData(rmf);let res=submitDoorInterest('room',{name:d.get('name'),email:d.get('email'),interest:d.get('interest')});if(!res.ok){let msg=document.getElementById('roomMsg');if(msg){msg.textContent=res.msg;msg.style.color='#FF8FA3'}return}render();toast('You are on the Common Room interest list ✦ (demo — stored on this device)')});}
-window.addEventListener('hashchange',()=>{state.menuOpen=false;window.scrollTo(0,0);render()});try{PairedAuth.captureTicket()}catch(e){}render();
+window.addEventListener('hashchange',()=>{state.menuOpen=false;state.ageBlockFresh=false;window.scrollTo(0,0);render()});try{PairedAuth.captureTicket()}catch(e){}render();
 
 window.keepCalc=function(v){var p=Number(v)||0;document.getElementById('keepVal').textContent=p;var ids=['keepH','keepP','keepV'];TIER_DATA.forEach(function(t,i){var el=document.getElementById(ids[i]);if(el)el.textContent='$'+Math.round(p*(1-t.fee/100))});};
 
