@@ -2964,6 +2964,63 @@ function roomThreadPage(id){
  if(!t)return srvIsDown('thread:'+id)?srvDownPage('THIS THREAD.'):'<section class="section"><div class="shell"><div class="panel"><p class="sub">Reading this thread from the engine…</p></div></div></section>';
  return '<section class="section"><div class="shell" style="max-width:920px"><div class="actions" style="margin-bottom:16px"><a class="outline" href="#/common" style="text-decoration:none;display:inline-flex;align-items:center">← BACK TO THE ROOM</a></div>'+srvPostCard(t.post,false)+'<h3 style="margin:26px 0 14px">REPLIES</h3><div style="display:grid;gap:14px">'+(t.replies&&t.replies.length?t.replies.map(function(r){return srvPostCard(r,true)}).join(''):'<div class="empty">No replies yet — the room answers work with work. Be the first.</div>')+'</div><div class="panel" style="margin-top:22px"><h3 style="margin-bottom:8px">ANSWER THE ROOM</h3><form id="srvReplyForm" class="form-grid" data-post="'+id+'"><div class="form-group full"><textarea class="field" name="body" maxlength="2000" required placeholder="Your reply — a sketch, a demo, a price, a story."></textarea></div><div class="full"><button class="primary" type="submit">REPLY ✦</button><p id="srvReplyMsg" style="margin-top:10px;line-height:1.6" role="alert"></p></div></form></div></div></section>';
 }
+/* ==== v99 — C-27: the intake lifecycle on the Desk founding rows.
+   The engine exposes the intake record ON the founding application
+   response (verdict Q8) as a NESTED object: a.intake =
+   {id, reference, status, statusLabel, actionNote, closeReason,
+   closedBy, closedAt} — or a.intake === null when the application has
+   NO intake record (never a partially-filled object). srvFoundingIntake
+   is the ONLY reader of that object; everything downstream consumes
+   its normalized return. The intake record is authoritative: its
+   statusLabel renders verbatim (never a site-side mapping), the raw
+   code rides secondary, and closedBy is NEVER read for display — the
+   Desk says "Closed by PAIRED desk". When a row's intake is null,
+   absent, or unusable (no id / no status), the accessor returns null:
+   the row stays visible with its canonical decision data only,
+   lifecycle actions are disabled (no phantom controls), and the
+   panel carries the degraded block with RETRY INTAKE DATA. */
+function srvFoundingIntake(a){
+ let ix=a?a.intake:null;
+ if(!ix||ix.id==null||!ix.status)return null;
+ return {id:ix.id,reference:ix.reference!=null?ix.reference:null,status:ix.status,statusLabel:ix.statusLabel!=null?ix.statusLabel:null,actionNote:ix.actionNote!=null?ix.actionNote:null,closeReason:ix.closeReason!=null?ix.closeReason:null,closedAt:ix.closedAt!=null?ix.closedAt:null};
+}
+function srvFoundingRow(a){
+ let ix=srvFoundingIntake(a);
+ let closed=!!(ix&&ix.status==='CLOSED');
+ let info='<div class="list-info"><strong>'+safe(a.displayName||a.email||'An applicant')+'</strong><small>'+safe(a.email||'')+' · '+safe(a.status)+(a.seatNo?' · seat #'+a.seatNo:'')+' · applied '+srvDate(a.createdAt)+'</small>'+(a.note?'<p class="track-line">'+safe(a.note)+'</p>':'');
+ if(ix){
+  info+='<p class="track-line">'+safe(ix.statusLabel||ix.status)+'</p>';
+  info+='<p class="track-line">ENGINE STATUS: '+safe(ix.status)+'</p>';
+  if(ix.reference)info+='<p class="track-line">Reference: '+safe(ix.reference)+'</p>';
+  if(ix.status==='ACTION_REQUIRED'&&ix.actionNote)info+='<p class="track-line">Outstanding action: '+safe(ix.actionNote)+'</p>';
+  if(closed){
+   if(ix.closeReason)info+='<p class="track-line">Closure reason: '+safe(ix.closeReason)+'</p>';
+   if(ix.closedAt)info+='<p class="track-line">Closed '+srvDate(ix.closedAt)+'</p>';
+   info+='<p class="track-line">Closed by PAIRED desk</p>';
+  }
+ }
+ info+='</div>';
+ if(closed)return '<div class="list-row">'+info+'<span class="srv-inline"><span class="badge">APPLICATION CLOSED — NO FURTHER DECISIONS AVAILABLE</span></span></div>';
+ let ctrl='';
+ if(a.status==='pending')ctrl+='<input class="field" id="srvFReason-'+a.id+'" placeholder="Reason — required" maxlength="500"><button class="mini-btn" data-srv="admin-fdecide" data-fid="'+a.id+'" data-decision="approved">APPROVE</button><button class="mini-btn" data-srv="admin-fdecide" data-fid="'+a.id+'" data-decision="rejected">REJECT</button>';
+ else ctrl+='<span class="badge">'+safe(a.status.toUpperCase())+'</span>';
+ if(ix){
+  let lc='';
+  if(ix.status==='RECEIVED'||ix.status==='UNDER_REVIEW'||ix.status==='ACTION_REQUIRED'){
+   lc+='<input class="field" id="srvIReason-'+ix.id+'" placeholder="Reason — required" maxlength="500">';
+   if(ix.status==='RECEIVED')lc+='<button class="mini-btn" data-srv="admin-itransition" data-iid="'+ix.id+'" data-imode="mark">MARK UNDER REVIEW</button>';
+   if(ix.status==='ACTION_REQUIRED')lc+='<button class="mini-btn" data-srv="admin-itransition" data-iid="'+ix.id+'" data-imode="return">RETURN TO REVIEW</button>';
+   if(ix.status==='RECEIVED'||ix.status==='UNDER_REVIEW')lc+='<input class="field" id="srvIAction-'+ix.id+'" placeholder="Describe exactly what the applicant needs to provide or correct." maxlength="1000"><button class="mini-btn" data-srv="admin-irequest" data-iid="'+ix.id+'">REQUEST INFORMATION</button>';
+  }
+  if(a.status==='pending'){
+   lc+='<span><strong>DECISION REQUIRED BEFORE CLOSURE</strong><br>This founding application still has a pending cohort decision. Approve or decline the application before closing its intake record.</span>';
+  }else{
+   lc+='<input class="field" id="srvICloseReason-'+ix.id+'" placeholder="Enter the reason this application is being closed." maxlength="500"><button class="mini-btn" data-srv="admin-iclose" data-iid="'+ix.id+'">CLOSE APPLICATION</button>';
+  }
+  if(lc)ctrl+='<span class="srv-inline">'+lc+'</span>';
+ }
+ return '<div class="list-row">'+info+'<span class="srv-inline">'+ctrl+'</span></div>';
+}
 function adminPage(){
  if(!pairedSignedIn())return '<section class="section"><div class="shell"><div class="panel"><h2 style="font-size:26px;margin-bottom:8px">THE PAIRED DESK.</h2><p class="sub">Sign in with an account that carries the admin role.</p><div class="actions" style="margin-top:14px"><a class="primary" href="#/login" style="text-decoration:none">LOG IN ✦</a></div></div></div></section>';
  try{pairedRefreshMe()}catch(e){}
@@ -2977,7 +3034,7 @@ function adminPage(){
  if(!A)return head+'<section class="section"><div class="shell">'+(srvIsDown('admin')?srvDownInner():'<div class="panel"><p class="sub">Reading the queues from the engine…</p></div>')+'</div></section>';
  let vRows=A.verifications.length?A.verifications.map(function(v){return '<div class="list-row"><div class="list-info"><strong>'+safe(v.displayName||v.email||'An artist')+'</strong><small>'+safe(v.email||'')+' · '+safe(v.state)+' · submitted '+srvDate(v.submittedAt)+'</small><p class="track-line">Shop: '+safe(v.shopUrl)+'</p></div><span class="srv-inline"><select class="field" id="srvVState-'+v.id+'"><option value="under_review">UNDER REVIEW</option><option value="verified">VERIFIED</option><option value="rejected">REJECTED</option></select><input class="field" id="srvVNotes-'+v.id+'" placeholder="Decision notes — required" maxlength="500"><button class="mini-btn" data-srv="admin-vdecide" data-vid="'+v.id+'">DECIDE</button></span></div>'}).join(''):'<div class="empty">The verification queue is empty — no open proofs.</div>';
  let f=A.founding;
- let fRows=f&&f.applications.length?f.applications.map(function(a){return '<div class="list-row"><div class="list-info"><strong>'+safe(a.displayName||a.email||'An applicant')+'</strong><small>'+safe(a.email||'')+' · '+safe(a.status)+(a.seatNo?' · seat #'+a.seatNo:'')+' · applied '+srvDate(a.createdAt)+'</small>'+(a.note?'<p class="track-line">'+safe(a.note)+'</p>':'')+'</div>'+(a.status==='pending'?'<span class="srv-inline"><input class="field" id="srvFReason-'+a.id+'" placeholder="Reason — required" maxlength="500"><button class="mini-btn" data-srv="admin-fdecide" data-fid="'+a.id+'" data-decision="approved">APPROVE</button><button class="mini-btn" data-srv="admin-fdecide" data-fid="'+a.id+'" data-decision="rejected">REJECT</button></span>':'<span class="badge">'+safe(a.status.toUpperCase())+'</span>')+'</div>'}).join(''):'<div class="empty">No founding applications on the record.</div>';
+ let fRows=f&&f.applications.length?((f.applications.some(function(a){return !srvFoundingIntake(a)})?'<div class="empty"><strong>INTAKE DATA UNAVAILABLE</strong><br>Founding application records are available, but the latest intake lifecycle information could not be retrieved.<br>Lifecycle actions are temporarily disabled until the intake record can be verified.<br><button class="mini-btn" data-srv="admin-iretry">RETRY INTAKE DATA</button></div>':'')+f.applications.map(function(a){return srvFoundingRow(a)}).join('')):'<div class="empty">No founding applications on the record.</div>';
  let rRows=A.reports.length?A.reports.map(function(r){return '<div class="list-row"><div class="list-info"><strong>Report '+srvShort(r.id)+'</strong><small>'+safe(r.state)+' · by '+safe(r.reporterEmail||'a member')+' · '+srvDate(r.createdAt)+'</small><p class="track-line">Reason: '+safe(r.reason)+'</p>'+(r.postBody?'<p class="track-line">Post: “'+safe(r.postBody)+'” ('+safe(r.postStatus||'')+')</p>':'')+'</div><span class="srv-inline"><input class="field" id="srvRReason-'+r.id+'" placeholder="Reason — required" maxlength="500"><button class="mini-btn" data-srv="admin-rdecide" data-rid="'+r.id+'" data-decision="actioned">ACTIONED</button><button class="mini-btn" data-srv="admin-rdecide" data-rid="'+r.id+'" data-decision="dismissed">DISMISS</button>'+(r.postId?'<button class="mini-btn" data-srv="admin-moderate" data-rid="'+r.id+'" data-post="'+r.postId+'" data-mact="hide">HIDE POST</button><button class="mini-btn" data-srv="admin-moderate" data-rid="'+r.id+'" data-post="'+r.postId+'" data-mact="remove">REMOVE POST</button><button class="mini-btn" data-srv="admin-moderate" data-rid="'+r.id+'" data-post="'+r.postId+'" data-mact="restore">RESTORE POST</button>':'')+'</span></div>'}).join(''):'<div class="empty">No open reports.</div>';
  let xRows=A.exceptions.length?A.exceptions.map(function(x){return '<div class="list-row"><div class="list-info"><strong>'+safe(x.kind)+'</strong><small>'+safe(x.state)+' · '+srvDate(x.createdAt)+(x.orderId?' · order '+srvShort(x.orderId):'')+(x.accountId?' · account '+srvShort(x.accountId):'')+'</small><p class="track-line">'+safe(typeof x.detail==='string'?x.detail:JSON.stringify(x.detail||{}))+'</p></div>'+(x.state==='open'?'<span class="srv-inline"><input class="field" id="srvXReason-'+x.id+'" placeholder="Reason — required" maxlength="500"><button class="mini-btn" data-srv="admin-exc" data-xid="'+x.id+'" data-how="acknowledge">ACKNOWLEDGE</button><button class="mini-btn" data-srv="admin-exc" data-xid="'+x.id+'" data-how="resolve">RESOLVE</button></span>':'<span class="badge">'+safe(x.state.toUpperCase())+'</span>')+'</div>'}).join(''):'<div class="empty">No open exceptions — the reconciliation loop is quiet.</div>';
  let oRows=A.orders.length?A.orders.map(function(o){return '<div class="list-row"><div class="list-info"><strong>Order '+srvShort(o.id)+'</strong><small>'+safe(o.kind)+' · '+safe(o.status)+' · '+srvMoney(o.priceCents)+' · buyer '+srvShort(o.buyerAccountId)+' · artist '+srvShort(o.artistAccountId)+'</small></div><span class="srv-inline"><input class="field" id="srvOReason-'+o.id+'" placeholder="Reason — required" maxlength="500"><button class="mini-btn" data-srv="admin-release" data-oid="'+o.id+'">RELEASE</button><button class="mini-btn" data-srv="admin-marklost" data-oid="'+o.id+'">MARK LOST</button></span></div>'}).join(''):'<div class="empty">No orders on the record.</div>';
@@ -3119,6 +3176,40 @@ function srvAdminFounding(fid,decision){
   else toast('The decision did not land — '+srvErr(r,'try again')+'.');
  });
 }
+/* v99 — C-27 lifecycle handlers, modeled on srvAdminFounding: reason
+   read → client-side required check → engine POST → success toast ONLY
+   after the engine confirms + pairedRefreshAdmin() (which re-reads the
+   affected row from the record) → failure toast with srvErr verbatim
+   (a 409 carries the engine's own explanation that the transition is
+   no longer valid). A failed request never re-renders, so the
+   operator's typed reason stays in its input. No optimistic status. */
+function srvAdminIntakeTransition(iid,mode){
+ let reason=srvReason('srvIReason-'+iid);
+ if(!reason){toast('A reason is required — it is the audit record.');return}
+ pairedApi('/v1/admin/intake/'+iid+'/transition',{method:'POST',timeoutMs:20000,body:{to:'UNDER_REVIEW',reason:reason}}).then(function(r){
+  if(r&&r.ok){toast(mode==='return'?'Application returned to UNDER REVIEW. The intake record has been updated.':'Application moved to UNDER REVIEW. The intake record has been updated.');try{pairedRefreshAdmin()}catch(e){}}
+  else toast('That did not land — '+srvErr(r,'try again')+'.');
+ });
+}
+function srvAdminIntakeRequestInfo(iid){
+ let reason=srvReason('srvIReason-'+iid);
+ if(!reason){toast('A reason is required — it is the audit record.');return}
+ let action=srvReason('srvIAction-'+iid);
+ if(!action){toast('Describe exactly what the applicant needs to provide or correct.');return}
+ pairedApi('/v1/admin/intake/'+iid+'/request-info',{method:'POST',timeoutMs:20000,body:{reason:reason,action:action}}).then(function(r){
+  if(r&&r.ok){toast('Information request recorded. The application is now marked ACTION REQUIRED.');try{pairedRefreshAdmin()}catch(e){}}
+  else toast('That did not land — '+srvErr(r,'try again')+'.');
+ });
+}
+function srvAdminIntakeClose(iid){
+ let reason=srvReason('srvICloseReason-'+iid);
+ if(!reason){toast('A reason is required — it is the audit record.');return}
+ pairedApi('/v1/admin/intake/'+iid+'/close',{method:'POST',timeoutMs:20000,body:{reason:reason}}).then(function(r){
+  if(r&&r.ok){toast('Application closed. The closure reason and operator record have been saved.');try{pairedRefreshAdmin()}catch(e){}}
+  else toast('That did not land — '+srvErr(r,'try again')+'.');
+ });
+}
+function srvAdminIntakeRetry(){_srvAdminFlight=null;try{pairedRefreshAdmin()}catch(e){}}
 function srvAdminReport(rid,decision){
  let reason=srvReason('srvRReason-'+rid);
  if(!reason){toast('A reason is required — it is the audit record.');return}
@@ -3186,6 +3277,10 @@ function srvAction(btn){
  }
  if(a==='admin-vdecide')return srvAdminVerification(btn.dataset.vid);
  if(a==='admin-fdecide')return srvAdminFounding(btn.dataset.fid,btn.dataset.decision);
+ if(a==='admin-itransition')return srvAdminIntakeTransition(btn.dataset.iid,btn.dataset.imode);
+ if(a==='admin-irequest')return srvAdminIntakeRequestInfo(btn.dataset.iid);
+ if(a==='admin-iclose')return srvAdminIntakeClose(btn.dataset.iid);
+ if(a==='admin-iretry')return srvAdminIntakeRetry();
  if(a==='admin-rdecide')return srvAdminReport(btn.dataset.rid,btn.dataset.decision);
  if(a==='admin-moderate')return srvAdminModerate(btn.dataset.rid,btn.dataset.post,btn.dataset.mact);
  if(a==='admin-exc')return srvAdminException(btn.dataset.xid,btn.dataset.how);
